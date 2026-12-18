@@ -66,9 +66,9 @@
       "game": null
     },
     "76561198987612034": {
-      "ps": 1,
-      "gid": "4302620",
-      "game": "Yet Another Incremental Game Demo"
+      "ps": 0,
+      "gid": null,
+      "game": null
     },
     "76561199017482360": {
       "ps": 0,
@@ -122,8 +122,8 @@
     },
     "76561199437487060": {
       "ps": 1,
-      "gid": null,
-      "game": null
+      "gid": "3590",
+      "game": "Plants vs. Zombies: Game of the Year"
     },
     "76561199465470700": {
       "ps": 0,
@@ -216,5 +216,5 @@
       "game": null
     }
   },
-  "last_check": "2026-12-19 02:18"
+  "last_check": "2026-12-19 02:19"
 }
