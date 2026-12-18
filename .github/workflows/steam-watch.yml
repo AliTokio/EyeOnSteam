@@ -1,0 +1,58 @@
+# «چشم استیم» روی گیت‌هاب — هر ۵ دقیقه یک دور وضعیت دوستان استیم چک می‌شود و
+# وقتی کسی آنلاین شود یا بازی باز کند، به تلگرام پیام می‌رود.
+# وضعیت بین دورها در خود مخزن ذخیره می‌شود (فایل state.json فقط با وضعیت عددی و
+# بدون اسم دوستان) تا اعلان تکراری نفرستد.
+# توجه: زمان‌بند گیت‌هاب گاهی چند دقیقه تأخیر دارد؛ این طبیعی است.
+# مخزن باید Public بماند تا سهمیه رایگان Actions تمام نشود.
+
+name: steam-watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}   # دکمه اجرای دستی در تب Actions برای تست
+
+permissions:
+  contents: write          # برای ذخیره state.json در مخزن لازم است
+
+concurrency:
+  group: steam-watch
+  cancel-in-progress: false   # اگر اجرایی عقب افتاد، بعدی پشتش صف میشود؛ اعلان دوباره نمیآید
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: نصب وابستگی‌ها
+        run: pip install -r requirements.txt
+
+      - name: یک دور بررسی دوستان استیم و ارسال اعلان‌ها
+        run: python bot.py --once
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          STEAM_API_KEY: ${{ secrets.STEAM_API_KEY }}
+          MY_STEAM_ID: ${{ secrets.MY_STEAM_ID }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          CHECK_INTERVAL_SECONDS: "300"   # فقط برای متن پیام خوش‌آمد؛ چک واقعی با cron است
+          CI_SCRUB: "1"                   # اسم دوستان نه در state.json میآید نه در لاگ عمومی
+          TZ: Asia/Tehran
+
+      - name: ذخیره وضعیت در مخزن (برای جلوگیری از اعلان تکراری)
+        run: |
+          if [ ! -f state.json ]; then
+            echo "state.json ساخته نشد (مثلا لیست دوستان خصوصی است)؛ چیزی برای ذخیره نیست."
+            exit 0
+          fi
+          git config user.name "steam-watch"
+          git config user.email "actions@users.noreply.github.com"
+          # state.json در .gitignore هست؛ با -f عمدا وارد مخزن میشود
+          git add -f state.json
+          git diff --cached --quiet || git commit -m "state update: $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git push
