@@ -40,6 +40,13 @@ TELEGRAM_API = "https://api.telegram.org"
 
 REQUIRED_FIELDS = ["telegram_bot_token", "steam_api_key", "my_steam_id"]
 
+# راهنمای خطاهای رایج تلگرام؛ کنار خطای اصلی چاپ می‌شود تا علت و درمان روشن باشد
+TELEGRAM_ERROR_HINTS = {
+    401: "  توکن ربات قبول نشد → Secret با نام TELEGRAM_BOT_TOKEN را در Settings مخزن گیت‌هاب با توکن جدید @BotFather عوض کن.",
+    403: "  این چت قابل ارسال نیست → در تلگرام به همین ربات /start بده (و اگر بلاکش کرده بودی unblock کن) و Secret تلگرام CHAT_ID را درست کن.",
+    400: "  chat_id اشتباه به نظر می‌رسد → Secret تلگرام CHAT_ID باید عدد چت خودت باشد (مثل 6649109154) و تو باید قبلا به ربات /start داده باشی.",
+}
+
 
 def log(msg: str) -> None:
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -119,8 +126,18 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
+    """ذخیره تنظیمات در config.json.
+
+    در محیط عمومی (CI_SCRUB=1 مثل گیت‌هاب اکشنز) توکن‌ها هرگز داخل فایل نوشته
+    نمی‌شوند تا با کامیتِ config.json به مخزن عمومی نریزند؛ هر دور از متغیرهای
+    محیطی (Secret ها) تزریق می‌شوند. فقط chat_id و تنظیمات بی‌خطر ذخیره می‌شود.
+    """
+    data = dict(cfg)
+    if os.environ.get("CI_SCRUB", "").strip() == "1":
+        for k in ("telegram_bot_token", "steam_api_key"):
+            data.pop(k, None)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def check_config(cfg: dict) -> list:
@@ -263,6 +280,10 @@ def resolve_steam_id(session, key: str, value):
 
 
 def tg_call(session, token: str, method: str, payload: dict, tries: int = 3):
+    """فراخوانی متد تلگرام.
+
+    فقط وقتی تلگرام ok:true برگرداند داده برمی‌گرداند؛ در خطا None.
+    """
     url = f"{TELEGRAM_API}/bot{token}/{method}"
     for i in range(tries):
         try:
@@ -274,9 +295,12 @@ def tg_call(session, token: str, method: str, payload: dict, tries: int = 3):
             if retry_after:
                 time.sleep(min(int(retry_after), 30))
                 continue
-            log(f"خطای تلگرام ({method}): {data.get('description', '')}")
-            return data
-        except requests.RequestException as e:
+            log(f"خطای تلگرام ({method}): {data.get('description', '')} (HTTP {r.status_code})")
+            hint = TELEGRAM_ERROR_HINTS.get(r.status_code)
+            if hint:
+                log(hint)
+            return None
+        except (requests.RequestException, ValueError) as e:
             log(f"ارتباط با تلگرام قطع شد ({method}): {e}")
             time.sleep(2 * (i + 1))
     return None
@@ -285,7 +309,9 @@ def tg_call(session, token: str, method: str, payload: dict, tries: int = 3):
 def send_message(session, cfg: dict, text: str) -> bool:
     chat_id = cfg.get("chat_id")
     if not chat_id:
-        log("هنوز chat_id ثبت نشده؛ در تلگرام به ربات پیام /start بده تا ذخیره شود.")
+        log("پیام ارسال نشد: chat_id در دسترس نیست.\n"
+            "  در گیت‌هاب/هاست: Secret تلگرام CHAT_ID را بساز/درست کن.\n"
+            "  در اجرای دستی: در تلگرام به ربات پیام /start بده تا ذخیره شود.")
         return False
     payload = {
         "chat_id": chat_id,
@@ -310,10 +336,11 @@ def profile_link(name: str, url: str) -> str:
 def compute_events(old: dict, new: dict) -> list:
     """مقایسه وضعیت قبلی و جدید هر دوست و تولید فهرست رویدادها.
 
-    طبق تنظیمات کاربر فقط دو نوع اعلان فعال است:
+    انواع اعلان:
       - آنلاین شدن (آفلاین -> آنلاین)
       - باز کردن بازی (شروع بازی یا تعویض بازی)
-    آفلاین شدن و بستن بازی اعلان نمی‌گیرد.
+      - آفلاین شدن (آنلاین -> آفلاین)
+    بستن بازی بدون آفلاین شدن اعلان نمی‌گیرد.
     خروجی: لیستی از (steamid, event)
     """
     events = []
@@ -323,11 +350,15 @@ def compute_events(old: dict, new: dict) -> list:
             continue  # دوست تازه‌وارد؛ در این دور فقط به‌عنوان وضعیت پایه ثبت می‌شود
         gid_new, gid_old = n.get("gid"), o.get("gid")
         if n["ps"] == 0:
-            # آفلاین یا حالت نامرئی؛ فقط اگر در حالت نامرئی بازی عوض کرد اطلاع بده
+            # آفلاین یا حالت نامرئی
             if gid_new and gid_new != gid_old:
+                # در حالت نامرئی بازی عوض کرد
                 events.append((sid, {"type": "game_change",
                                      "game": n.get("game") or gid_new,
                                      "prev": o.get("game") or gid_old}))
+            elif o["ps"] != 0:
+                # آنلاین -> آفلاین
+                events.append((sid, {"type": "offline"}))
             continue
         was_online = o["ps"] != 0
         if not was_online:
@@ -349,6 +380,8 @@ def format_event(name: str, url: str, ev: dict) -> str:
         return f"{who} آنلاین شد."
     if ev["type"] == "online_playing":
         return f"{who} آنلاین شد و الان {html.escape(str(ev['game']))} بازی می‌کنه."
+    if ev["type"] == "offline":
+        return f"{who} آفلاین شد."
     if ev["type"] == "game_change":
         if ev.get("prev"):
             return (f"{who} بازی رو عوض کرد: از {html.escape(str(ev['prev']))} "
@@ -417,8 +450,12 @@ def start_http_server(port: int) -> None:
         log(f"صفحه وضعیت روی پورت {port} روشن نشد: {e}")
 
 
-def one_round(session, cfg: dict, state: dict, first_run: bool = False) -> None:
-    """یک دور کامل: گرفتن لیست دوستان، گرفتن وضعیت، مقایسه، اعلان، ذخیره."""
+def one_round(session, cfg: dict, state: dict, first_run: bool = False) -> int:
+    """یک دور کامل: گرفتن لیست دوستان، گرفتن وضعیت، مقایسه، اعلان، ذخیره.
+
+    تعداد اعلان‌های تحویل‌نشده را برمی‌گرداند تا حالت یک‌باره (CI) بتواند
+    با کد خروجی غیرصفر خودش را نشان دهد و مشکل دیده شود.
+    """
     key = cfg["steam_api_key"]
     my_id = str(cfg["my_steam_id"]).strip()
 
@@ -474,18 +511,27 @@ def one_round(session, cfg: dict, state: dict, first_run: bool = False) -> None:
             new_state[sid] = old_state[sid]  # در این پاسخ نیامد؛ وضعیت قبلی نگه داشته می‌شود
 
     events = compute_events(old_state, new_state)
+    failed_sids = []
     for sid, ev in events:
         f = new_state[sid]
         p = summaries.get(sid) or {}
         name = f.get("name") or p.get("name") or sid
         url = f.get("url") or p.get("url") or f"https://steamcommunity.com/profiles/{sid}"
         text = format_event(name, url, ev)
-        if scrub:
-            # لاگ اجرای گیت‌هاب عمومی است؛ اسم و بازی دوستان در لاگ نمی‌آید
-            log(f"اعلان فرستاده شد (نوع: {ev['type']}).")
+        if send_message(session, cfg, text):
+            if scrub:
+                # لاگ اجرای گیت‌هاب عمومی است؛ اسم و بازی دوستان در لاگ نمی‌آید
+                log(f"اعلان فرستاده شد (نوع: {ev['type']}).")
+            else:
+                log(f"اعلان: {strip_html(text)}")
         else:
-            log(f"اعلان: {strip_html(text)}")
-        send_message(session, cfg, text)
+            # اعلان به دست تو نرسید؛ وضعیت این دوست عقب می‌ماند تا دور بعدِ
+            # چک همان رویداد دوباره کشف و تلاش شود (رویداد از دست نمی‌رود)
+            failed_sids.append(sid)
+            log("در نتیجه وضعیت قبلی این دوست حفظ می‌شود تا اعلانش بعدا دوباره تلاش شود.")
+    for sid in failed_sids:
+        if sid in old_state:
+            new_state[sid] = old_state[sid]
 
     state["friends"] = new_state
     state["last_check"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -493,6 +539,8 @@ def one_round(session, cfg: dict, state: dict, first_run: bool = False) -> None:
 
     if first_run:
         log(f"وضعیت پایه ذخیره شد ({len(new_state)} دوست).")
+
+    return len(failed_sids)
 
 
 # ----------------------------------------------------------------------------
@@ -515,6 +563,36 @@ def handle_command(session, cfg: dict, state: dict, chat_id: str, text: str) -> 
         if not cfg.get("chat_id") or chat_id == str(cfg.get("chat_id")):
             send_message(session, cfg,
                          "دستورها:\n/online — دوستایی که همین الان آنلاین‌ن")
+
+
+def test_telegram(session, cfg: dict) -> bool:
+    """تست سلامت مسیر تلگرام: اعتبارسنجی توکن (getMe) و ارسال پیام آزمایشی."""
+    token = cfg.get("telegram_bot_token")
+    if not token:
+        log("TELEGRAM_BOT_TOKEN در تنظیمات نیست؛ توکن ربات را تنظیم کن.")
+        return False
+    try:
+        r = session.get(f"{TELEGRAM_API}/bot{token}/getMe", timeout=20)
+        data = r.json()
+    except (requests.RequestException, ValueError) as e:
+        log(f"دریافت پاسخ getMe ناموفق بود: {e}")
+        return False
+    if not data.get("ok"):
+        log(f"توکن رد شد: {data.get('description', '')} (HTTP {r.status_code})")
+        hint = TELEGRAM_ERROR_HINTS.get(r.status_code)
+        if hint:
+            log(hint)
+        return False
+    bot = data.get("result", {})
+    log(f"توکن معتبر است؛ ربات: @{bot.get('username', '?')}")
+    if not cfg.get("chat_id"):
+        log("CHAT_ID تنظیم نشده؛ فقط توکن بررسی شد. برای تست ارسال، chat_id لازم است.")
+        return False
+    ok = send_message(session, cfg,
+                      "پیام آزمایشی «چشم استیم» — اگر این را دیدی، مسیر اعلان‌ها سالم است.")
+    if ok:
+        log("پیام آزمایشی رسید؛ مسیر تلگرام کاملا سالم است.")
+    return ok
 
 
 def start_update_listener(cfg: dict, state: dict) -> None:
@@ -639,6 +717,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ربات تلگرامی رصد دوستان استیم")
     parser.add_argument("--once", action="store_true",
                         help="فقط یک بار چک کن و خارج شو (مناسب cron و زمان‌بند)")
+    parser.add_argument("--test-telegram", action="store_true",
+                        help="سلامت مسیر تلگرام را تست کن (اعتبارسنجی توکن + پیام آزمایشی)")
     parser.add_argument("--http-port", type=int, default=0,
                         help="صفحه وضعیت HTTP روی این پورت (برای هاست ابری مثل Hugging Face)")
     args = parser.parse_args()
@@ -654,6 +734,10 @@ def main() -> None:
         print("-" * 62)
         sys.exit(1)
     check_proxy_support(cfg)
+
+    if args.test_telegram:
+        session = make_session(cfg)
+        sys.exit(0 if test_telegram(session, cfg) else 1)
 
     http_port = args.http_port or int(os.environ.get("HTTP_PORT") or 0)
     if http_port:
@@ -685,8 +769,9 @@ def main() -> None:
 
     while True:
         try:
-            one_round(session, cfg, state, first_run)
+            failed = one_round(session, cfg, state, first_run)
         except Exception as e:
+            failed = 0
             log(f"خطای غیرمنتظره در دور بررسی: {e}")
         if first_run:
             first_run = False
@@ -695,7 +780,19 @@ def main() -> None:
                              welcome_text(cfg, len(state.get("friends", {}))))
         if args.once:
             drain_updates(session, cfg, state)
+            if failed:
+                log("=" * 62)
+                log(f"توجه: {failed} اعلان به تلگرام نرسید!")
+                log("دور با کد خطا تمام می‌شود تا مشکل در تب Actions دیده شود.")
+                log("شایع‌ترین علت‌ها:")
+                log("  ۱) Secret تلگرام TELEGRAM_BOT_TOKEN در مخزن اشتباه/منقضی است.")
+                log("  ۲) Secret تلگرام CHAT_ID اشتباه است یا به این ربات /start نداده‌ای.")
+                log("برای تست سریع، در تب Actions روی Run workflow بزن و گزینه test_telegram را فعال کن.")
+                log("=" * 62)
+                sys.exit(1)
             break
+        if failed:
+            log(f"{failed} اعلان نرسید؛ دور بعد دوباره تلاش می‌شود.")
         time.sleep(interval)
 
 
