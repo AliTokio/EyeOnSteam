@@ -67,8 +67,8 @@
     },
     "76561198987612034": {
       "ps": 1,
-      "gid": "2304990",
-      "game": "Crypto Miner Tycoon Simulator Starter Edition"
+      "gid": "4302620",
+      "game": "Yet Another Incremental Game Demo"
     },
     "76561199017482360": {
       "ps": 0,
@@ -191,7 +191,7 @@
       "game": "Counter-Strike 2"
     },
     "76561199802872279": {
-      "ps": 1,
+      "ps": 0,
       "gid": null,
       "game": null
     },
@@ -216,5 +216,5 @@
       "game": null
     }
   },
-  "last_check": "2026-12-19 02:17"
+  "last_check": "2026-12-19 02:18"
 }
