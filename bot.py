@@ -19,6 +19,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -168,6 +169,41 @@ def load_state() -> dict:
 def save_state(state: dict) -> None:
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
+
+
+def maybe_commit_state(changed: bool) -> None:
+    """در حالت رصد پیوسته (AUTO_COMMIT_STATE=1، مثل GitHub Actions با چک هر ۱۰ ثانیه)،
+    هر بار وضعیت دوستانی تغییر کند state.json بلافاصله کامیت و push می‌شود.
+
+    چون هر اجرا ممکن است نیمه‌کاره لغو شود، بدون این کار رویدادهای همان پنجره
+    دوباره توسط اجرای بعدی کشف می‌شد و اعلان تکراری می‌آمد؛ با کامیت فوری،
+    وضعیت همیشه همان لحظه در مخزن ذخیره می‌شود.
+    """
+    if not changed:
+        return
+    if os.environ.get("AUTO_COMMIT_STATE", "").strip() != "1":
+        return
+    if not os.path.exists(STATE_PATH):
+        return
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=BASE_DIR,
+                              capture_output=True, text=True)
+
+    try:
+        git("add", "-f", "state.json")
+        staged = git("diff", "--cached", "--quiet")
+        if staged.returncode != 0:  # تغییر واقعی برای کامیت هست
+            git("commit", "-m", "state update: "
+                + datetime.datetime.now().strftime("%Y-%m-%d %H:%M") + " (auto)")
+            git("pull", "--rebase", "origin", "main")
+            r = git("push")
+            if r.returncode == 0:
+                log("state.json در همان لحظه در مخزن ذخیره شد.")
+            else:
+                log(f"push وضعیت ناموفق بود: {(r.stderr or r.stdout).strip()[:160]}")
+    except Exception as e:
+        log(f"کامیت خودکار وضعیت ناموفق: {e}")
 
 
 # ----------------------------------------------------------------------------
@@ -536,6 +572,8 @@ def one_round(session, cfg: dict, state: dict, first_run: bool = False) -> int:
     state["friends"] = new_state
     state["last_check"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     save_state(state)
+    # در حالت رصد پیوسته، تغییر وضعیت همان لحظه در مخزن ذخیره می‌شود
+    maybe_commit_state(old_state != new_state)
 
     if first_run:
         log(f"وضعیت پایه ذخیره شد ({len(new_state)} دوست).")
@@ -717,6 +755,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ربات تلگرامی رصد دوستان استیم")
     parser.add_argument("--once", action="store_true",
                         help="فقط یک بار چک کن و خارج شو (مناسب cron و زمان‌بند)")
+    parser.add_argument("--max-minutes", type=float, default=0.0,
+                        help="در حالت دائم: بعد از این مدت (دقیقه) تمیز خارج شو؛ 0 = همیشه "
+                             "(برای اجرای طولانی روی Actions که چند دقیقه هر ۱۰ ثانیه چک می‌کند)")
     parser.add_argument("--test-telegram", action="store_true",
                         help="سلامت مسیر تلگرام را تست کن (اعتبارسنجی توکن + پیام آزمایشی)")
     parser.add_argument("--http-port", type=int, default=0,
@@ -767,6 +808,13 @@ def main() -> None:
     if not args.once:
         start_update_listener(cfg, state)
 
+    # سقف زمان اجرا در حالت دائم (مثل GitHub Actions با رصد پیوسته هر ۱۰ ثانیه)
+    deadline = None
+    if args.max_minutes > 0:
+        deadline = time.monotonic() + args.max_minutes * 60
+        log(f"حالت رصد پیوسته: هر {interval} ثانیه یک چک، به مدت ~{args.max_minutes:.0f} دقیقه.")
+
+    consecutive_failed = 0
     while True:
         try:
             failed = one_round(session, cfg, state, first_run)
@@ -792,8 +840,25 @@ def main() -> None:
                 sys.exit(1)
             break
         if failed:
+            consecutive_failed += 1
             log(f"{failed} اعلان نرسید؛ دور بعد دوباره تلاش می‌شود.")
-        time.sleep(interval)
+            # در حالت سقف‌دار: اگر مسیر تلگرام مدت طولانی خراب باشد، اجرا قرمز شود
+            if deadline and consecutive_failed >= 20:
+                log("=" * 62)
+                log("توجه: تلگرام در ~۲۰ دور پیاپی جواب نداد؛ احتمالا Secret تلگرام خراب است.")
+                log("اجرا با کد خطا تمام می‌شود تا در تب Actions دیده شود.")
+                log("=" * 62)
+                sys.exit(1)
+        else:
+            consecutive_failed = 0
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log("زمان این اجرا تمام شد؛ خروج تمیز.")
+                break
+            time.sleep(min(interval, remaining))
+        else:
+            time.sleep(interval)
 
 
 if __name__ == "__main__":
