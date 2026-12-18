@@ -1,19 +1,18 @@
-# «چشم استیم» روی گیت‌هاب — نسخه ۳
+# «چشم استیم» روی گیت‌هاب — نسخه ۴ (اعلان سریع ~۱۰ تا ۲۰ ثانیه)
 #
-# تغییرهای نسخه ۳ نسبت به ۲:
-#   - اگر ارسال پیام تلگرام شکست بخورد، اجرا «قرمز» می‌شود تا مشکل دیده شود
-#     (قبلا اجرا همیشه سبز بود و پیام‌های نرسیده بی‌صدا گم می‌شدند).
-#   - دکمه Run workflow گزینه «test_telegram» دارد: فقط مسیر تلگرام را تست
-#     می‌کند (اعتبارسنجی توکن + پیام آزمایشی). برای عیب‌یابی سریع استفاده کن.
-#   - state.json و chat_id ذخیره‌شده حتی وقتی دور با خطا تمام شود، کامیت می‌شوند.
+# تفاوت با نسخه ۳:
+#   - هر اجرا به‌جای «یک چک و خروج»، حدود ۴ دقیقه زنده می‌ماند و هر ۱۰ ثانیه چک می‌کند
+#     → اعلان معمولاً ۱۰ تا ۲۰ ثانیه بعد از اتفاق به تلگرام می‌رسد.
+#   - هر بار وضعیت دوستانی عوض شود، state.json همان لحظه کامیت و push می‌شود
+#     (تا اگر اجرا نیمه‌کاره لغو شد، رویدادی گم نشود و اعلان تکراری نیاید).
+#   - برای همین طراحی، زمان‌بندِ cron-job.org باید «هر ۵ دقیقه» باشد نه هر ۱ دقیقه:
+#     هر اجرا ~۵ دقیقه طول می‌کشد؛ پینگ سریع‌تر فقط پشت هم صف می‌سازد.
+#     → در cron-job.org جاب steam-watch را Edit کن و Schedule را روی Every 5 minutes بگذار.
 #
-# سه راه اجرا (هر سه در همین فایل):
-#   1) repository_dispatch : سرویس رایگان cron-job.org هر دقیقه به گیت‌هاب پیام می‌دهد
-#                            → اجرای دقیق و بدون تأخیر زمان‌بند گیت‌هاب (راه پیشنهادی)
-#   2) schedule            : زمان‌بند خود گیت‌هاب → به‌عنوان پشتیبانِ رایگان، ولی با تأخیر چند دقیقه‌ای
-#   3) workflow_dispatch   : دکمه «Run workflow» برای تست دستی (و حالت تست تلگرام)
-#
-# راهنمای کامل راه‌اندازی گزینه ۱ (cron-job.org) در فایل AUTOMATION.md کنار همین فایل است.
+# راه‌های اجرا (هر سه در همین فایل):
+#   1) repository_dispatch از cron-job.org (هر ۵ دقیقه) — راه اصلی
+#   2) schedule خود گیت‌هاب (هر نیم‌ساعت) — پشتیبان رایگان
+#   3) workflow_dispatch — تست دستی؛ تیک «test_telegram» فقط مسیر تلگرام را تست می‌کند
 
 name: steam-watch
 
@@ -21,9 +20,7 @@ on:
   repository_dispatch:
     types: [steam-check]     # cron-job.org با این event_type اجرا را trigger می‌کند
   schedule:
-    # هر ۵ دقیقه با فاصله از دقیقه‌های شلوغ؛ اگر گزینه ۱ را راه انداختید می‌توانید
-    # این را کمتر کنید (مثلاً "13,43 * * * *" یعنی هر نیم‌ساعت به‌عنوان پشتیبان).
-    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
+    - cron: "13,43 * * * *"  # پشتیبان: هر نیم‌ساعت، دور از دقیقه‌های شلوغ
   workflow_dispatch:
     inputs:
       test_telegram:
@@ -36,12 +33,12 @@ permissions:
 
 concurrency:
   group: steam-watch
-  cancel-in-progress: false  # اگر اجرایی عقب افتاد، بعدی پشتش صف می‌شود؛ اعلان تکراری نمی‌آید
+  cancel-in-progress: false  # اجراهای روی‌هم صف می‌شوند؛ اعلان تکراری نمی‌آید
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
 
@@ -52,15 +49,18 @@ jobs:
       - name: نصب وابستگی‌ها
         run: pip install -r requirements.txt
 
-      - name: یک دور بررسی دوستان استیم و ارسال اعلان‌ها
-        # اگر ارسال اعلانی شکست بخورد، bot.py با کد 1 خارج می‌شود تا این مرحله
-        # قرمز شود و در تب Actions دیده شود؛ رویدادها برای دور بعد نگه داشته می‌شوند.
+      - name: هویت git برای ذخیره سریع وضعیت
+        run: |
+          git config user.name "steam-watch"
+          git config user.email "actions@users.noreply.github.com"
+
+      - name: رصد پیوسته دوستان استیم (هر ۱۰ ثانیه، ~۴ دقیقه)
         run: |
           if [ "${{ github.event.inputs.test_telegram }}" = "true" ]; then
             echo "حالت تست تلگرام (توکن + پیام آزمایشی)..."
             python bot.py --test-telegram
           else
-            python bot.py --once
+            python bot.py --max-minutes 4
           fi
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -68,17 +68,15 @@ jobs:
           MY_STEAM_ID: ${{ secrets.MY_STEAM_ID }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           # فقط این دو دوست رصد می‌شوند (آنلاین/بازی/آفلاین)؛ برای بقیه هیچ نوتیفی نمی‌آید.
-          # برای افزودن/حذف دوست، همین خط را عوض کن: آی‌دی‌ها با کاما جدا می‌شوند.
           ONLY_WATCH: "76561199437487060,76561199177840111"   # ShahiNSno, ArminToreXer
-          CHECK_INTERVAL_SECONDS: "300"   # فقط برای متن پیام خوش‌آمد؛ چک واقعی با triggerهاست
-          CI_SCRUB: "1"                   # اسم دوستان نه در state.json می‌آید نه در لاگ عمومی
+          CHECK_INTERVAL_SECONDS: "10"    # ← هر ۱۰ ثانیه یک چک؛ کلید سرعت اعلان
+          AUTO_COMMIT_STATE: "1"           # تغییر وضعیت → همان لحظه کامیت state.json
+          CI_SCRUB: "1"                     # اسم دوستان نه در state.json می‌آید نه در لاگ عمومی
           TZ: Asia/Tehran
 
-      - name: ذخیره وضعیت در مخزن (برای جلوگیری از اعلان تکراری)
+      - name: ذخیره نهایی وضعیت در مخزن
         if: ${{ always() }}   # حتی وقتی دور با خطای ارسال تمام شد، state ذخیره شود
         run: |
-          git config user.name "steam-watch"
-          git config user.email "actions@users.noreply.github.com"
           # state.json در .gitignore هست؛ با -f عمدا وارد مخزن می‌شود
           if [ -f state.json ]; then
             git add -f state.json
